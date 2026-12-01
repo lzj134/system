@@ -901,6 +901,12 @@
             });
 
             // ========== 通用兑换逻辑 ==========
+            function nowStr() {
+                const d = new Date();
+                const p = function(n) { return String(n).padStart(2, "0"); };
+                return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+            }
+
             async function doRedeem(codeStr) {
                 if(!sb) return { ok: false, msg: "数据库未连接" };
                 const code = extractCode(codeStr);
@@ -910,7 +916,7 @@
                 if (error || !data) return { ok: false, msg: "❌ 无效的兑换密钥" };
                 if (data.used) return { ok: false, msg: "⚠️ 该密钥已被使用" };
 
-                const now = new Date().toLocaleString();
+                const now = nowStr();
                 const { error: upErr } = await sb.from("codes").update({ used: true, use_time: now }).eq("id", data.id);
                 if (upErr) return { ok: false, msg: "❌ 核销失败：" + upErr.message };
                 return { ok: true, msg: `🎉 兑换成功！奖励：${data.reward}` };
@@ -930,6 +936,8 @@
                         pendingCode = "";
                         try { history.replaceState(null, "", PAGE_BASE); } catch(e) {}
                     }
+                    // 兑换成功后立即刷新兑换记录，保证记录页同步最新数据
+                    if(typeof loadRecordList === "function") loadRecordList();
                 }
             });
 
@@ -944,17 +952,24 @@
                     recordList.innerHTML = '<div class="p-3 text-red-400">数据库未连接</div>';
                     return;
                 }
-                const { data, error } = await sb.from("codes").select("*").eq("used", true).order("use_time", { ascending: false });
+                const { data, error } = await sb.from("codes").select("*").eq("used", true).order("id", { ascending: false });
                 recordList.innerHTML = "";
                 if(error) {
                     recordList.innerHTML = `<div class="p-3 text-red-400">读取失败：${error.message}</div>`;
                     return;
                 }
-                if(data.length === 0) {
+                // 按使用时间倒序：最新使用的在最上面，时间解析失败时按 id（自增主键）倒序兜底
+                const sorted = (data || []).slice().sort(function(a, b) {
+                    const ta = Date.parse(String(a.use_time || "").replace(/-/g, "/")) || 0;
+                    const tb = Date.parse(String(b.use_time || "").replace(/-/g, "/")) || 0;
+                    if(tb !== ta) return tb - ta;
+                    return (b.id || 0) - (a.id || 0);
+                });
+                if(sorted.length === 0) {
                     recordList.innerHTML = '<div class="p-3 text-slate-500 text-center">暂无兑换记录</div>';
                     return;
                 }
-                data.forEach(function(item) {
+                sorted.forEach(function(item) {
                     const row = document.createElement("div");
                     row.className = "list-row";
                     row.innerHTML = `
@@ -1045,6 +1060,7 @@
 
                 const res = await doRedeem(code);
                 scanTip.innerHTML = `<div class="${res.ok ? 'tip-ok' : 'tip-err'}">${res.msg}</div>`;
+                if(res.ok && typeof loadRecordList === "function") loadRecordList();
 
                 scanAgainBtn.classList.remove("hidden");
             }
@@ -1526,7 +1542,7 @@
                     });
                 }
 
-                // ② 罚扫地人员
+                // ② 罚扫地人员勾选（仅罚扫地名单内的人）
                 dutyEditPenaltyList.innerHTML = "";
                 if(penaltyMembers.length === 0) {
                     dutyEditPenaltyList.innerHTML = '<div class="p-2 text-xs text-slate-500">罚扫地名单里还没有人，无法安排罚扫地</div>';
@@ -1578,7 +1594,7 @@
                 dutyEditPenaltyList.querySelectorAll(".penalty-chk:checked").forEach(function(el) {
                     penalty.push(el.value);
                 });
-                // 去重合并：成员在前，罚扫地在后
+                // 去重合并：值日成员在前，罚扫地在后
                 const out = normal.slice();
                 penalty.forEach(function(n) { if(out.indexOf(n) === -1) out.push(n); });
                 return { normal: normal, penalty: penalty, out: out };
@@ -1592,7 +1608,7 @@
                     dutyEditTip.innerHTML = '<div class="tip-err">至少勾选 1 名值日成员或罚扫地人员</div>';
                     return;
                 }
-                // 归属校验：正常值日互不混排
+                // 归属校验：正常值日必须来自值日名单，罚扫地必须来自罚扫地名单，互不混排
                 const dutyNameSet = dutyMembers.map(function(m) { return m.name; });
                 const penaltyNameSet = penaltyMembers.map(function(p) { return p.name; });
                 const illegalNormal = normal.filter(function(n) { return dutyNameSet.indexOf(n) === -1; });
@@ -1600,11 +1616,11 @@
                 const crossNormal = normal.filter(function(n) { return penaltyNameSet.indexOf(n) !== -1; });
                 const crossPenalty = penalty.filter(function(n) { return dutyNameSet.indexOf(n) !== -1; });
                 if(illegalNormal.length || crossNormal.length) {
-                    dutyEditTip.innerHTML = '<div class="tip-err">值日成员名单</div>';
+                    dutyEditTip.innerHTML = '<div class="tip-err">值日成员只能从值日名单勾选，不能安排罚扫地名单里的人</div>';
                     return;
                 }
                 if(illegalPenalty.length || crossPenalty.length) {
-                    dutyEditTip.innerHTML = '<div class="tip-err">罚扫地</div>';
+                    dutyEditTip.innerHTML = '<div class="tip-err">罚扫地只能从罚扫地名单勾选，不能安排平常值日生</div>';
                     return;
                 }
                 if(out.length > CONFIG.DUTY_PER_DAY) {
